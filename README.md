@@ -254,7 +254,11 @@ Live run against `https://api.fireworks.ai/inference/v1` with `model: nexus/auto
 | Anti-Cheat Red-Team | 23/23 attacks blocked (100.0%) · 12 normal cases, 0 false positives (0.0%) · 5/5 chain tamper detected (100.0%) |
 | Sidecar retention | 23/24 facts in summary (95.8%) · 23/24 facts in answer (95.8%) — per case: 4/4, 4/4, 4/4, 3/4, 4/4, 4/4 |
 
-Notes: the sidecar adds a median +107 ms to TTFT (p50) and +807 ms at p95 because the summary call runs before forwarding; in exchange the main-model prompt drops 96.4% and the session is ~22% cheaper at this turn count (savings grow with further turns because the cached summary is reused byte-for-byte). The single 3/4 retention case (`cargo_test_fail`) missed one fact in both arms, i.e. it is a model-answer effect, not a compression loss. The bench log (`turns.jsonl`, 18 events) renders in the dashboard Before / After panel: raw-equivalent 289,306 tok vs 15,298 tok sent, sidecar 274,008 tok saved (94.7%), LCP median 100.0%.
+Notes:
+- **Cost vs. token delta (−22.3% cost vs. −63.4% net prompt tokens):** Arm A benefits from provider prompt caching (`cached_tokens`: 138,610), whereas Arm B incurs uncached sidecar input plus reasoning output tokens (`max_tokens: 2000`). Even with both main and sidecar routed through `nexus/auto` over just 3 turns, net spend drops 22.3% (and grows further on longer sessions because cached summaries are reused byte-for-byte); when pairing a higher-cost frontier main model with a lightweight Fireworks sidecar, dollar savings scale closer to the −96.4% main-prompt reduction.
+- **TTFT trade-off:** the sidecar adds a median +107 ms to TTFT (p50: 1,526 → 1,633 ms) and +807 ms at p95 because the summary call runs synchronously before forwarding.
+- **Info retention:** the single 3/4 case (`cargo_test_fail`) missed one fact in both arms, i.e. a model-answer effect rather than compression loss.
+- **Dashboard vs. provider counts:** the bench log (`turns.jsonl`, 18 events) renders in the dashboard Before / After panel using proxy-estimated token counts (raw-equivalent 289,306 tok vs. 15,298 tok sent, sidecar 274,008 tok saved / 94.7%, LCP median 100.0%), whereas the table above reports provider-billed `usage` (294,328 → 10,573, −96.4%).
 
 ## Tests
 
