@@ -7,6 +7,8 @@
 
 # Runtime state (contains local paths / session data)
 *.jsonl
+bench_*.json
+bench_report.json
 guard_snapshot.json
 .*.guard_snapshot.json
 receipts.jsonl

@@ -412,7 +412,7 @@ func (g *server) logEvent(e event) {
 }
 func main() {
 	if len(os.Args) < 2 {
-		log.Fatal("use serve, wrap, evolve, report, freeze or verify")
+		log.Fatal("use serve, wrap, bench, evolve, report, freeze or verify")
 	}
 	addr := flag.String("addr", "127.0.0.1:8787", "listen address")
 	path := flag.String("log", "turns.jsonl", "events")
@@ -425,6 +425,10 @@ func main() {
 	openaiUpstream := flag.String("openai-upstream", "", "wrap: upstream for OpenAI-compatible requests (defaults to --upstream)")
 	nexusURL := flag.String("nexus-url", "", "wrap: Fireworks Nexus sidecar URL (sets NEXUS_URL)")
 	nexusModel := flag.String("nexus-model", "", "wrap: Fireworks Nexus sidecar model (sets NEXUS_MODEL)")
+	benchLive := flag.Bool("live", false, "bench: run the live Fireworks Nexus A/B (needs FIREWORKS_API_KEY or Windows credential fireworks-api-key.FireworksAI)")
+	benchOut := flag.String("out", "bench_report.json", "bench: JSON report output path")
+	benchCases := flag.Int("cases", 0, "bench: number of sidecar/AB cases (0 = all)")
+	benchModel := flag.String("model", "", "bench: main model for the A/B (default nexus/auto)")
 	flag.CommandLine.Parse(os.Args[2:])
 	addrSet := false
 	flag.CommandLine.Visit(func(f *flag.Flag) {
@@ -465,6 +469,21 @@ func main() {
 	case "evolve":
 		if err := evolve(*path, *file); err != nil {
 			log.Fatal(err)
+		}
+	case "bench":
+		cfg := benchConfig{
+			Live:       *benchLive,
+			Out:        *benchOut,
+			Cases:      *benchCases,
+			Log:        *path,
+			Upstream:   *upstream,
+			Model:      *benchModel,
+			NexusURL:   *nexusURL,
+			NexusModel: *nexusModel,
+		}
+		if _, err := runBench(context.Background(), cfg, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "bench:", err)
+			os.Exit(2)
 		}
 	case "wrap":
 		cfg := wrapConfig{
@@ -507,7 +526,7 @@ func main() {
 		log.Print(*addr)
 		log.Fatal((&http.Server{Addr: *addr, Handler: g, ReadHeaderTimeout: 10 * time.Second}).ListenAndServe())
 	default:
-		log.Fatal("use serve, wrap, evolve, report, freeze or verify")
+		log.Fatal("use serve, wrap, bench, evolve, report, freeze or verify")
 	}
 }
 

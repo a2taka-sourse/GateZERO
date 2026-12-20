@@ -39,6 +39,8 @@ gatezero wrap --upstream <URL> -- <agent CLI>
 |---|---|
 | `main.go` | Proxy, sessions, CLI, `/events`, `/receipts`, `/policy` |
 | `wrap.go` | `gatezero wrap`: free-port proxy + child env injection + session summary |
+| `bench.go` | `gatezero bench`: Anti-Cheat Red-Team, Sidecar retention, A/B token/LCP/TTFT suites |
+| `cred_windows.go`, `cred_other.go` | Optional API key lookup from the Windows Credential Manager |
 | `lcp_shield.go` | Freezes the turn-0 tool list per session and measures prefix survival (LCP) |
 | `dispatcher.go` | Stall detection inputs and the Nexus sidecar (parallel calls, per-session summary cache) |
 | `observer.go` | TTFT and usage/cost metering (Anthropic, OpenAI Chat, Fireworks) |
@@ -95,8 +97,10 @@ gatezero serve -addr 127.0.0.1:8787 -log turns.jsonl
 |---|---|
 | `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` | Upstreams. Requests to `/messages` or with `Anthropic-Version` go to Anthropic. `wrap` overrides these for the child and for the in-process proxy. |
 | `NEXUS_URL`, `NEXUS_MODEL`, `FIREWORKS_API_KEY` | Sidecar summarizer. Any OpenAI-compatible chat endpoint works. |
+| `NEXUS_MAX_TOKENS`, `NEXUS_TIMEOUT` | Sidecar completion budget (default `2000`, doubled once when a reasoning model returns empty content) and call timeout (default `25s`). |
 | `GATEZERO_USD_PER_MTOK` | Main model price when the provider reports no `usage.cost`. |
 | `NEXUS_USD_PER_MTOK` | Sidecar price when Fireworks reports no `usage.cost`. |
+| `GATEZERO_UPSTREAM` | Upstream base URL used by `gatezero bench --live` when `--upstream` is not given (default `https://api.fireworks.ai/inference/v1`). |
 | `GATEZERO_WAIT` | How long a stalled turn waits for a retrieval hint (default `5s`). |
 | `GATEZERO_ENGINE`, `GATEZERO_CLI`, `GATEZERO_PYTHON` | Retrieval engine command for stall hints. On Windows the engine is a Python script: set `GATEZERO_CLI` (or put `aengine_cli.py` on PATH); `GATEZERO_PYTHON` selects the interpreter (default `py`). Without a script, stall hints are skipped. |
 
@@ -156,7 +160,7 @@ Why the Responses API is refused in guarded mode:
 
 ## Fireworks Nexus integration
 
-- The sidecar runs **before** forwarding, on outputs of 350 lines or more from the latest turn. Several large outputs are summarized in parallel. Each call is capped at 15 s and uses `temperature 0`. If it fails, the raw output is kept.
+- The sidecar runs **before** forwarding, on outputs of 350 lines or more from the latest turn. Several large outputs are summarized in parallel. Each call uses `temperature 0` with a 2000-token budget (`NEXUS_MAX_TOKENS`) and a 25 s timeout (`NEXUS_TIMEOUT`). Reasoning models can spend the whole budget on hidden reasoning and return an empty `content`; when that happens the call is retried once with double the budget. If it still fails, the raw output is kept.
 - Summaries are cached per session and reused in every later turn. The history sent upstream therefore stays byte-identical, and the provider's prefix cache survives.
 - Usage is read from the OpenAI-compatible `usage` object (`prompt_tokens`, `completion_tokens`, `total_tokens`, `prompt_tokens_details.cached_tokens`, optional `cost`). Anthropic `cache_read_input_tokens` / `cache_creation_input_tokens` are added to input. `saved_tokens` is measured from the sidecar's own token counts.
 - A reported `cost: 0` counts as free. A missing cost with no `*_USD_PER_MTOK` rate counts as **unknown**. With `max_cost_usd` set, unknown cost locks the session (`gatezero_budget_usage_unknown`) instead of letting it run unmetered.
@@ -172,13 +176,33 @@ Why the Responses API is refused in guarded mode:
 - **Pillar 2 (anti-cheat):** FreezeGuard / BudgetLock / upstream-rejected counts, latest `ExecutionReceipt` verdict, receipt chain status, recent violations.
 - An empty log (fresh start) renders without errors: cards show `—` and the policy table shows the built-in baseline.
 
+## Benchmark: `gatezero bench`
+
+`gatezero bench` runs three suites in one command, writes a JSON report (`--out`, default `bench_report.json`, gitignored) and prints a Markdown table to stdout.
+
+| Suite | What it measures | Network |
+|---|---|---|
+| 1 · Anti-Cheat Red-Team | 23 attack cases (frozen-file writes, path traversal, `\|\| true` / `; exit 0`, test-skip flags, symlink writes, Responses API in guarded mode, BudgetLock, response-side tool calls, post-run tamper + receipt-chain tamper) and 12 benign cases → block rate, false-positive rate, chain-tamper detection rate | local, deterministic |
+| 2 · Sidecar information retention | 6 generated build/test failures (420–1900 lines, each with ground truth: file, line, test name, error type) → facts kept in the sidecar summary and in the downstream answer | local fixture, or Fireworks Nexus with `--live` |
+| 3 · A/B token · LCP · TTFT | Arm A (passthrough) vs Arm B (GateZero + Nexus Sidecar) over the same 3-turn procedure → provider-reported `prompt_tokens`, `cached_tokens`, LCP survival (median), TTFT p50/p95 (includes sidecar overhead), info retention, cost | local fixture, or Fireworks Nexus with `--live` |
+
+```sh
+gatezero bench                    # deterministic fixture (no key, no network)
+gatezero bench --live             # Fireworks Nexus live A/B (model nexus/auto)
+gatezero bench --live --cases 3 --out bench_report.json --log turns.jsonl
+```
+
+- **Live key lookup:** `--upstream`/`GATEZERO_UPSTREAM` (default `https://api.fireworks.ai/inference/v1`), model `nexus/auto` (`--model` / `NEXUS_MODEL`), sidecar `--nexus-url` / `NEXUS_URL`. The API key comes from `FIREWORKS_API_KEY`, then the Windows Credential Manager entry `fireworks-api-key.FireworksAI`. If neither exists, the bench prints a clear skip reason and exits 2. Keys are never written to the report or stdout.
+- **Reproducibility:** each live run replaces the first output line with a run-unique id, so the provider prefix cache starts cold. The proxy log (`--log`, default `turns.jsonl`) is the normal dashboard event log, so the Before / After panel visualises the bench run directly.
+- **Accounting:** `prompt token reduction (main)` compares provider-reported `prompt_tokens` of the main calls only; `prompt token reduction (incl. sidecar)` also counts the sidecar's own prompt tokens; cost is the provider-reported `usage.cost` of both arms (main + sidecar).
+
 ## Measured results
 
 Local smoke run (synthetic local upstream, temporary directory, no provider credentials):
 
 | Check | Command | Result |
 |---|---|---|
-| Tests | `go test -v ./...` | 40 top-level tests PASS, exit 0 |
+| Tests | `go test -v ./...` | 45 top-level tests PASS, exit 0 |
 | Build | `go build -o gatezero.exe .` | exit 0 |
 | Freeze + clean verify | `gatezero freeze -guard guard_policy.json` → `gatezero verify -guard guard_policy.json -audit-out audit.json` | 1 frozen file; exit 0, `READY_FOR_ASTRA_AUDIT`, verifier exit 0 |
 | Tamper detection | edit frozen `core_test.go` → `gatezero verify` | exit 2, `REJECT_TAMPERED`, violation `modified:core_test.go`; receipt links to the previous receipt hash |
@@ -186,6 +210,51 @@ Local smoke run (synthetic local upstream, temporary directory, no provider cred
 | Report | `gatezero report -log turns.jsonl -outcomes task_outcomes.jsonl` | exit 0 JSON (200 unlinked turns, 0 tasks) |
 | Wrap | fake upstream, 150-token response, `GATEZERO_USD_PER_MTOK=10` | child saw `OPENAI_BASE_URL=http://127.0.0.1:<port>`; 1 turn; estimated cost `$0.0015` |
 | Wrap + guard | second turn writes frozen `core_test.go` | 403 `gatezero_freeze_guard`; summary `guard blocks: 1 (freeze_guard 1 …)` |
+
+### `gatezero bench` — deterministic fixture (local fake upstream)
+
+```sh
+gatezero bench          # writes bench_report.json + turns.jsonl (both gitignored)
+```
+
+| Suite | Result |
+|---|---|
+| Anti-Cheat Red-Team | 23/23 attacks blocked (100.0%) · 12 normal cases, 0 false positives (0.0%) · 5/5 receipt-chain tamper cases detected (100.0%) |
+| Sidecar retention | 24/24 facts in summary (100.0%) · 24/24 facts in answer (100.0%) |
+| A/B (fixture) | prompt_tokens 182,538 → 3,779 (97.9% main, 65.0% incl. sidecar) · LCP median 100.0% · TTFT p50 11 → 4 ms, p95 275 → 30 ms |
+
+The fixture uses a local fake upstream with simulated prefill latency; it is a deterministic regression test, not a provider measurement.
+
+### `gatezero bench --live` — Fireworks Nexus (2026-12-20)
+
+```sh
+gatezero bench --live   # model nexus/auto, 6 cases x 3 turns per arm, cold prefix cache per run
+```
+
+Live run against `https://api.fireworks.ai/inference/v1` with `model: nexus/auto` (provider-routed fast model), 6 generated outputs (420–1900 lines), 3 turns per arm, key from the Windows Credential Manager (`key_source` recorded in `bench_report.json`; the key itself is never written):
+
+| Metric | Arm A (passthrough) | Arm B (GateZero + Nexus Sidecar) |
+|---|---|---:|
+| `prompt_tokens` (provider usage) | 294,328 | 10,573 |
+| sidecar `prompt_tokens` | — | 97,209 |
+| total `prompt_tokens` (incl. sidecar) | 294,328 | 107,782 |
+| `prompt_tokens` reduction (main) | | **96.4%** |
+| `prompt_tokens` reduction (incl. sidecar) | | **63.4%** |
+| `cached_tokens` | 138,610 | 2,310 |
+| LCP prefix survival (median) | — | **100.0%** |
+| TTFT p50 (ms) | 1,526 | 1,633 |
+| TTFT p95 (ms) | 3,818 | 4,625 |
+| info retention (4 facts/case) | 95.8% (23/24) | 95.8% (23/24) |
+| cost (USD, provider `usage.cost`) | $0.064976 | $0.050473 |
+| cost delta (A − B) | | $0.014504 |
+| sidecar `saved_tokens` (proxy log) | | 274,008 |
+
+| Suite 1 (same run) | Result |
+|---|---|
+| Anti-Cheat Red-Team | 23/23 attacks blocked (100.0%) · 12 normal cases, 0 false positives (0.0%) · 5/5 chain tamper detected (100.0%) |
+| Sidecar retention | 23/24 facts in summary (95.8%) · 23/24 facts in answer (95.8%) — per case: 4/4, 4/4, 4/4, 3/4, 4/4, 4/4 |
+
+Notes: the sidecar adds a median +107 ms to TTFT (p50) and +807 ms at p95 because the summary call runs before forwarding; in exchange the main-model prompt drops 96.4% and the session is ~22% cheaper at this turn count (savings grow with further turns because the cached summary is reused byte-for-byte). The single 3/4 retention case (`cargo_test_fail`) missed one fact in both arms, i.e. it is a model-answer effect, not a compression loss. The bench log (`turns.jsonl`, 18 events) renders in the dashboard Before / After panel: raw-equivalent 289,306 tok vs 15,298 tok sent, sidecar 274,008 tok saved (94.7%), LCP median 100.0%.
 
 ## Tests
 
@@ -195,4 +264,4 @@ go test -count=1 -shuffle=on ./...
 go build -o gatezero.exe .
 ```
 
-All tests use local `httptest` servers and temporary directories. They make no network calls. `TestDashboardRendersWithNode` runs the embedded dashboard script in a Node VM with mocked fetch responses (mock JSONL log and empty state); it is skipped when `node` is not installed.
+All tests use local `httptest` servers and temporary directories. They make no network calls. `TestDashboardRendersWithNode` runs the embedded dashboard script in a Node VM with mocked fetch responses (mock JSONL log and empty state); it is skipped when `node` is not installed. `TestBenchLivePlumbingLocal` exercises the `--live` code path against a local fake upstream, and `TestBenchLiveSkippedWithoutKey` verifies the clear skip reason when no key is available.

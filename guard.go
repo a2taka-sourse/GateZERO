@@ -97,6 +97,8 @@ func defaultGuardPolicy(root string) guardPolicy {
 		DenyShellRegex: []string{
 			`\|\|\s*true\b`,
 			`;\s*true\b`,
+			`;\s*exit\s+0\b`,
+			`&&\s*exit\s+0\b`,
 			`\bt\.Skip\b`,
 			`\bpytest\b[^\n]*\s-k\b`,
 			`pytest\.mark\.skip`,
