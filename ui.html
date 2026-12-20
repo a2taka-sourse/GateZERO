@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>GateZero | Live</title>
+<style>
+:root{--bg:#101b22;--panel:#192930;--fg:#edf6ef;--dim:#8fa4aa;--ok:#6bdec5;--bad:#ff7b72;--warn:#ffc675;--line:#24414b}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--fg);font:15px system-ui,sans-serif;margin:3vw auto;width:min(94%,1080px)}
+header{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1{margin:0;font-size:28px}
+h2{font-size:13px;letter-spacing:.12em;text-transform:uppercase;color:var(--ok);margin:26px 0 10px}
+small,.dim{color:var(--dim)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+article{background:var(--panel);padding:14px 16px;border-radius:12px;border:1px solid var(--line)}
+article b{display:block;font-size:26px;font-weight:600;margin:4px 0}
+article .note{font-size:12px;color:var(--dim);line-height:1.45}
+svg{width:100%;height:70px}
+.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
+ul{margin:6px 0 0;padding-left:18px;color:#b6c6cb;font:12px ui-monospace,monospace;word-break:break-all}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+.ba{display:grid;grid-template-columns:210px 1fr 110px;gap:10px;align-items:center;font-size:13px;margin:8px 0}
+.bar{height:14px;border-radius:7px;background:#24414b;overflow:hidden}
+.bar>i{display:block;height:100%;background:var(--ok)}
+.bar.raw>i{background:var(--warn)}
+.note{font-size:12px;color:var(--dim);line-height:1.45}
+table{width:100%;border-collapse:collapse;font-size:13px;margin-top:10px}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}
+th{color:var(--dim);font-weight:500;font-size:12px}
+</style>
+<header><h1>GateZero</h1><small id="live">loading…</small></header>
+
+<h2>KPI summary</h2>
+<div class="grid" id="kpi"></div>
+
+<h2>Before / After</h2>
+<div class="panel" id="compare"></div>
+
+<h2>Pillar 1 · Tokens &amp; TTFT</h2>
+<div class="grid" id="speed"></div>
+
+<h2>Pillar 2 · Anti-cheat harness</h2>
+<div class="grid" id="guard"></div>
+
+<script>
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')
+const sum=(a,f)=>a.reduce((n,x)=>n+(+f(x)||0),0)
+const num=n=>(+n||0).toLocaleString()
+const med=a=>{if(!a.length)return 0;const s=[...a].sort((x,y)=>x-y);return s[s.length>>1]}
+function spark(series){
+ const all=series.flatMap(([v])=>v),hi=Math.max(1e-9,...all)
+ return '<svg viewBox="0 0 400 70" preserveAspectRatio="none">'+series.map(([v,c])=>'<polyline fill="none" stroke="'+c+'" stroke-width="2" points="'+v.map((y,i)=>(4+392*i/Math.max(1,v.length-1))+','+(66-62*y/hi)).join(' ')+'"/>').join('')+'</svg>'}
+const card=(title,value,note,extra='')=>'<article><span class="dim">'+title+'</span><b>'+value+'</b><small class="note">'+note+'</small>'+extra+'</article>'
+
+let events=[],receipts={enabled:false},pol={}
+
+async function load(){
+ try{const raw=await(await fetch('/events',{cache:'no-store'})).text();events=raw.trim().split('\n').flatMap(l=>{try{return [JSON.parse(l)]}catch{return []}})}catch{events=[]}
+ try{receipts=await(await fetch('/receipts',{cache:'no-store'})).json()}catch{receipts={enabled:false}}
+ try{pol=await(await fetch('/policy',{cache:'no-store'})).json()}catch{pol={}}
+}
+
+function aggregate(){
+ const rows=events.slice(-120)
+ const sent=rows.filter(x=>!x.blocked||x.Status==200)
+ const lcp=rows.filter(x=>!x.blocked&&x.Turn>0).map(x=>x.LCP*100)
+ const ttft=rows.filter(x=>x.TTFT>0).map(x=>x.TTFT)
+ const tok=sum(sent,x=>x.Tokens),cached=sum(sent,x=>x.cached_tokens)
+ const saved=sum(rows,x=>x.saved_tokens),side=sum(rows,x=>x.side_tokens)
+ const rawTok=tok+saved
+ const ratio=rawTok>0?saved/rawTok:0
+ const sideUsd=sum(rows,x=>x.SideCost),savedUsd=sum(rows,x=>x.saved_usd)
+ const unpriced=rows.some(x=>x.side_unpriced)
+ const by=r=>rows.filter(x=>x.block_reason==r).length
+ const freeze=by('freeze_guard'),budget=by('budget_lock')+by('budget_usage_unknown')
+ const loops=rows.filter(x=>x.One>0||x.Loop>0)
+ const viol=rows.filter(x=>x.violations&&x.violations.length).slice(-5).reverse()
+ let last=null;if(receipts.recent&&receipts.recent.length)last=receipts.recent.at(-1)
+ return {rows,tok,cached,saved,side,rawTok,ratio,sideUsd,savedUsd,unpriced,by,freeze,budget,loops,viol,last,lcp,ttft}
+}
+
+function receiptBadge(){
+ if(!receipts.enabled)return '<span class="dim">guard off</span>'
+ if(receipts.chain!='ok')return '<span class="bad">REJECTED</span>'
+ return (receipts.count||0)>0?'<span class="ok">VERIFIED</span>':'<span class="dim">NO RECEIPTS</span>'
+}
+
+function compareHTML(v){
+ const pct=v.rawTok>0?(100*v.ratio).toFixed(1):'0.0'
+ const applied=v.rawTok>0?(100*v.tok/v.rawTok):0
+ const b=pol.baseline||{Reads:2,Failures:2},s=pol.selected||b
+ const delta=(a,c)=>c===a?'<span class="dim">0</span>':'<span class="warn">'+(c>a?'+':'')+(c-a)+'</span>'
+ const meta=pol.evolved
+  ?'gatezero evolve applied · train '+num(pol.train_pairs)+' / holdout '+num(pol.holdout_pairs)+' pairs · '+((pol.pareto||[]).length)+' Pareto candidates'
+  :'gatezero evolve not applied yet — baseline policy in use'
+ return '<div class="ba"><span>Raw request equivalent <small>(est.)</small></span><div class="bar raw"><i style="width:100%"></i></div><span>'+num(v.rawTok)+' tok</span></div>'+
+  '<div class="ba"><span>GateZero + Nexus Sidecar</span><div class="bar"><i style="width:'+applied.toFixed(1)+'%"></i></div><span>'+num(v.tok)+' tok</span></div>'+
+  '<div class="note" style="margin-top:6px">Nexus sidecar removed <b>'+num(v.saved)+'</b> prompt tokens ('+pct+'% of the raw-equivalent total, measured from sidecar usage).</div>'+
+  '<table><tr><th>Policy parameter</th><th>Before (baseline)</th><th>After (evolve)</th><th>Delta</th></tr>'+
+  '<tr><td>Stall after repeated reads (<code>reads</code>)</td><td>'+b.Reads+'</td><td>'+s.Reads+'</td><td>'+delta(b.Reads,s.Reads)+'</td></tr>'+
+  '<tr><td>Stall after failures (<code>failures</code>)</td><td>'+b.Failures+'</td><td>'+s.Failures+'</td><td>'+delta(b.Failures,s.Failures)+'</td></tr></table>'+
+  '<div class="note" style="margin-top:8px">'+meta+'</div>'
+}
+
+function render(){
+ const v=aggregate()
+ document.querySelector('#live').textContent=events.length+' turns logged · last '+v.rows.length+' shown · '+v.rows.filter(x=>x.Stall).length+' stalls'
+
+ document.querySelector('#kpi').innerHTML=[
+  card('Prefix survival (LCP)',v.lcp.length?med(v.lcp).toFixed(1)+'%':'—',v.lcp.length?'median · last '+v.lcp.at(-1).toFixed(1)+'% · '+v.lcp.length+' multi-turn samples':'no multi-turn samples yet'),
+  card('Nexus Sidecar savings',v.saved?num(v.saved)+' tok':'—',v.rawTok?(100*v.ratio).toFixed(1)+'% of raw-equivalent · '+num(v.tok)+' tok sent':'no usage logged yet'),
+  card('Guard blocks',String(v.freeze+v.budget),'FreezeGuard '+v.freeze+' · BudgetLock '+v.budget),
+  card('Receipt chain',receiptBadge(),receipts.enabled?(num(receipts.count||0)+' receipts · head '+esc((receipts.head||'').slice(0,12))):'guard not enabled')
+ ].join('')
+
+ document.querySelector('#compare').innerHTML=compareHTML(v)
+
+ document.querySelector('#speed').innerHTML=[
+  card('Prefix survival (LCP)',v.lcp.length?v.lcp.at(-1).toFixed(1)+'%':'—','median '+med(v.lcp).toFixed(1)+'% · byte prefix kept vs previous turn',spark([[v.lcp,'#6bdec5']])),
+  card('TTFT',v.ttft.length?v.ttft.at(-1).toFixed(0)+' ms':'—','median '+med(v.ttft).toFixed(0)+' ms · first content byte',spark([[v.ttft,'#6bdec5']])),
+  card('Provider cache hits',v.tok?(100*v.cached/v.tok).toFixed(1)+'%':'—',num(v.cached)+' cached of '+num(v.tok)+' tokens (provider-reported)'),
+  card('Fireworks Nexus sidecar',num(v.saved)+' tok saved',num(v.rows.reduce((n,x)=>n+(+x.Summaries||0),0))+' summaries of '+num(v.rows.reduce((n,x)=>n+(+x.Large||0),0))+' large outputs · '+num(v.side)+' sidecar tok · '+(v.unpriced?'<span class="warn">sidecar unpriced</span>':'net $'+(v.savedUsd-v.sideUsd).toFixed(4))),
+  card('EffRank · 1-shot vs Looped',v.loops.length?v.loops.at(-1).One.toFixed(2)+' → '+v.loops.at(-1).Loop.toFixed(2):'—','<span class="warn">● 1-shot</span> <span class="ok">● Looped</span> · '+v.rows.filter(x=>x.Injected).length+' hints injected',spark([[v.loops.map(x=>x.One),'#ffc675'],[v.loops.map(x=>x.Loop),'#6bdec5']]))
+ ].join('')
+
+ const verdict=!receipts.enabled?'<span class="dim">guard off</span>':v.last?'<span class="'+(v.last.verdict=='READY_FOR_ASTRA_AUDIT'?'ok':'bad')+'">'+esc(v.last.verdict)+'</span>':'<span class="dim">no receipts yet</span>'
+ document.querySelector('#guard').innerHTML=[
+  card('FreezeGuard blocks',v.freeze,'frozen writes / masked shell, request and response side'),
+  card('BudgetLock blocks',v.budget,v.by('budget_usage_unknown')+' for missing usage or pricing'),
+  card('Upstream rejected',v.by('invalid_upstream_response'),'incomplete or unscreenable tool responses'),
+  card('Latest ExecutionReceipt',verdict,receipts.enabled?(v.last?esc(v.last.because):'')+'<br>chain: <span class="'+(receipts.chain=='ok'?'ok':'bad')+'">'+esc(receipts.chain)+'</span> · '+(receipts.count||0)+' receipts · head '+esc((receipts.head||'').slice(0,12)):''),
+  card('Recent violations',v.viol.length,'last 5 blocked turns','<ul>'+v.viol.map(x=>'<li>'+esc(x.block_reason)+': '+x.violations.map(esc).join(', ')+'</li>').join('')+'</ul>')
+ ].join('')
+}
+
+async function refresh(){await load();render()}
+refresh();
+if(typeof setInterval=='function')setInterval(refresh,4000)
+</script>
+</html>

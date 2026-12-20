@@ -1,0 +1,27 @@
+# Build outputs
+/gatezero.exe
+/gatezero
+*.exe
+*.test
+*.out
+
+# Runtime state (contains local paths / session data)
+*.jsonl
+guard_snapshot.json
+.*.guard_snapshot.json
+receipts.jsonl
+.*.receipts.jsonl
+receipts.jsonl.lock
+guard_policy.json
+policy.yaml
+astra_audit_bundle.json
+
+# Local environment
+.env
+.env.*
+
+# Local experiment artifacts (not part of GateZero)
+baseline.json
+candidates.json
+orchestration.json
+outcome_smoke.py
